@@ -94,6 +94,8 @@ async def sync_watch_history() -> None:
 
         # Get all Plex users
         plex_users = await plex_client.get_users()
+        total_synced = 0
+
         for plex_user in plex_users:
             plex_user_id = plex_user.get("plex_user_id")
             if not plex_user_id:
@@ -103,11 +105,7 @@ async def sync_watch_history() -> None:
             await db.execute(
                 "INSERT OR IGNORE INTO users (plex_user_id, plex_username, display_name) "
                 "VALUES (?, ?, ?)",
-                (
-                    plex_user_id,
-                    plex_user.get("plex_username"),
-                    plex_user.get("display_name"),
-                ),
+                (plex_user_id, plex_user.get("plex_username"), plex_user.get("display_name")),
             )
             await db.commit()
 
@@ -123,7 +121,6 @@ async def sync_watch_history() -> None:
             watch_items = await plex_client.get_watch_history(user_id=plex_user_id, limit=10000)
 
             for item in watch_items:
-                # Resolve TMDb ID if missing
                 tmdb_id = item.get("tmdb_id")
                 if not tmdb_id and tmdb_client and item.get("imdb_id"):
                     tmdb_result = await tmdb_client.get_by_external_id(imdb_id=item.get("imdb_id"))
@@ -149,19 +146,16 @@ async def sync_watch_history() -> None:
                         json.dumps(item.get("metadata", {})),
                     ),
                 )
+                total_synced += 1
 
         await db.commit()
 
-        # Log to decision log
         await db.execute(
             "INSERT INTO decision_log (event_type, details) VALUES (?, ?)",
-            ("sync", json.dumps({
-                "total_synced": len(watch_items) if 'watch_items' in dir() else 0,
-                "timestamp": datetime.now(timezone.utc).isoformat(),
-            })),
+            ("sync", json.dumps({"total_synced": total_synced, "timestamp": datetime.now(timezone.utc).isoformat()})),
         )
         await db.commit()
-        logger.info("Watch history sync completed")
+        logger.info("Watch history sync completed: %d items", total_synced)
 
     except Exception as e:
         logger.error("Watch history sync failed: %s", str(e))
@@ -174,21 +168,18 @@ async def sync_watch_history() -> None:
 
 
 async def generate_recommendations_job() -> None:
-    """Generate recommendations for all users. Implementation in Stage 3."""
-    logger.info("Recommendation generation job triggered (full implementation in Stage 3)")
+    """Generate recommendations for all users — called by scheduler."""
+    logger.info("Recommendation generation job started")
 
-    # The scoring engine will be implemented in Stage 3
-    # For now, we just log that the job ran
+    from app.scoring.pipeline import RecommendationPipeline
+
+    pipeline = RecommendationPipeline(settings.database_path)
+
     try:
-        db = await get_db()
-        await db.execute(
-            "INSERT INTO decision_log (event_type, details) VALUES (?, ?)",
-            ("recommend", json.dumps({"status": "stub", "message": "Full implementation in Stage 3"})),
-        )
-        await db.commit()
-        await db.close()
+        results = await pipeline.generate_for_all_users(dry_run=False, auto_request=False)
+        logger.info("Recommendation generation completed: %d users processed", len(results))
     except Exception as e:
-        logger.error("Recommendation job logging failed: %s", str(e))
+        logger.error("Recommendation generation failed: %s", str(e))
 
 
 async def track_outcomes() -> None:
@@ -196,6 +187,7 @@ async def track_outcomes() -> None:
     logger.info("Outcome tracking job started")
 
     from app.services.factory import get_overseerr_client
+    from app.scoring.outcome_tracker import OutcomeTracker
 
     overseerr_client = await get_overseerr_client()
     if not overseerr_client:
@@ -203,18 +195,8 @@ async def track_outcomes() -> None:
         return
 
     try:
-        db = await get_db()
-
-        # Get all tracked Overseerr requests
-        cursor = await db.execute("SELECT * FROM overseerr_requests")
-        requests = await cursor.fetchall()
-
-        for req in requests:
-            # Check current status in Overseerr
-            # For now, we just log that we checked
-            pass
-
-        await db.close()
+        tracker = OutcomeTracker(settings.database_path)
+        await tracker.check_overseerr_outcomes(overseerr_client)
     except Exception as e:
         logger.error("Outcome tracking failed: %s", str(e))
     finally:

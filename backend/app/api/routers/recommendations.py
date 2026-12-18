@@ -9,6 +9,7 @@ import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
+from app.core.config import settings
 from app.core.security import get_current_user
 from app.models.schemas import RecommendationFeedback, StatusResponse
 
@@ -59,18 +60,41 @@ async def list_recommendations(
         await db.close()
 
 
-@router.post("/generate", response_model=StatusResponse, summary="Generate recommendations")
+@router.post("/generate", summary="Generate recommendations")
 async def generate_recommendations(
     user_id: int | None = None,
     dry_run: bool = True,
+    auto_request: bool = False,
+    limit: int = 20,
     user: dict = Depends(get_current_user),
 ):
-    """Trigger recommendation generation. Defaults to dry-run (preview only)."""
-    # Implementation in Stage 3 (scoring engine)
-    return StatusResponse(
-        status="pending",
-        message=f"Recommendation generation will be implemented in Stage 3. Dry run: {dry_run}",
-    )
+    """
+    Trigger recommendation generation.
+
+    Args:
+        user_id: Generate for specific user (None = all users)
+        dry_run: If True, only preview without saving
+        auto_request: If True (and not dry_run), auto-request top candidates via Overseerr
+        limit: Max recommendations per user
+    """
+    from app.scoring.pipeline import RecommendationPipeline
+
+    pipeline = RecommendationPipeline(settings.database_path)
+
+    if user_id:
+        result = await pipeline.generate_for_user(
+            user_id=user_id,
+            dry_run=dry_run,
+            auto_request=auto_request,
+            limit=limit,
+        )
+    else:
+        result = await pipeline.generate_for_all_users(
+            dry_run=dry_run,
+            auto_request=auto_request,
+        )
+
+    return result
 
 
 @router.post("/{rec_id}/approve", response_model=StatusResponse, summary="Approve a recommendation")
@@ -80,6 +104,7 @@ async def approve_recommendation(rec_id: int, user: dict = Depends(get_current_u
     from app.services.factory import get_overseerr_client
 
     db = await get_db()
+    overseerr_client = None
     try:
         # Get the recommendation
         cursor = await db.execute("SELECT * FROM recommendations WHERE id = ?", (rec_id,))
@@ -217,3 +242,12 @@ async def decision_log(
         ]
     finally:
         await db.close()
+
+
+@router.get("/outcomes", summary="View outcome statistics")
+async def outcome_stats(user_id: int | None = None, user: dict = Depends(get_current_user)):
+    """Get outcome statistics — approval rates, status distribution, genre performance."""
+    from app.scoring.outcome_tracker import OutcomeTracker
+
+    tracker = OutcomeTracker(settings.database_path)
+    return await tracker.get_outcome_stats(user_id)
