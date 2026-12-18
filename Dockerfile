@@ -10,10 +10,16 @@ RUN npm run build
 # ── Build Stage: Backend ──
 FROM python:3.12-slim AS backend-builder
 
+# Install build tools for C extensions (sqlite-vec, etc.)
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    git \
+    && rm -rf /var/lib/apt/lists/*
+
 WORKDIR /app/backend
 COPY backend/pyproject.toml ./
 COPY backend/app ./app
-RUN pip install --no-cache-dir -e .
+RUN pip install --no-cache-dir .
 
 # Copy frontend build into the backend for static serving
 COPY --from=frontend-builder /app/frontend/dist ./app/frontend_dist
@@ -21,7 +27,7 @@ COPY --from=frontend-builder /app/frontend/dist ./app/frontend_dist
 # ── Runtime Stage ──
 FROM python:3.12-slim AS runtime
 
-# Install sqlite-vec dependencies
+# Install runtime dependencies
 RUN apt-get update && apt-get install -y --no-install-recommends \
     sqlite3 \
     && rm -rf /var/lib/apt/lists/*

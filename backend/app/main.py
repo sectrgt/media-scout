@@ -13,6 +13,7 @@ from pathlib import Path
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
+from fastapi.responses import FileResponse, JSONResponse
 
 from app.api.api import api_router
 from app.core.config import settings
@@ -56,23 +57,26 @@ app.add_middleware(
 # API routes
 app.include_router(api_router, prefix="/api")
 
-# Health check
+# Health check endpoints
 @app.get("/healthz", tags=["health"])
 async def healthz():
     """Liveness probe."""
     return {"status": "ok", "version": "0.1.0"}
 
 
+# Serve frontend SPA if built (production Docker)
+_frontend_path = Path(__file__).parent / "frontend_dist"
+_frontend_index = _frontend_path / "index.html"
+
+
 @app.get("/", tags=["health"])
 async def root():
     """Root — serve SPA or redirect to docs."""
-    frontend_dist = Path(__file__).parent / "frontend_dist"
-    if frontend_dist.exists():
-        return StaticFiles(directory=frontend_dist, html=True)
-    return {"name": "MediaScout", "docs": "/docs", "health": "/healthz"}
+    if _frontend_index.exists():
+        return FileResponse(str(_frontend_index))
+    return JSONResponse({"name": "MediaScout", "docs": "/docs", "health": "/healthz"})
 
 
-# Serve static frontend files if they exist (production Docker build)
-_frontend_path = Path(__file__).parent / "frontend_dist"
+# Mount static assets (JS/CSS/images) from frontend dist
 if _frontend_path.exists():
-    app.mount("/app", StaticFiles(directory=_frontend_path, html=True), name="frontend")
+    app.mount("/assets", StaticFiles(directory=_frontend_path / "assets"), name="assets")
