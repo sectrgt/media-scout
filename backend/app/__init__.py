@@ -1,0 +1,1 @@
+"""MediaScout backend application package."""

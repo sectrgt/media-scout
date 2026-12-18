@@ -1,0 +1,51 @@
+# MediaScout — docker-compose example
+# Copy this file to docker-compose.yml and adjust values for your setup.
+# All sensitive values should use env vars or a .env file.
+
+services:
+  media-scout:
+    image: ghcr.io/sectrgt/media-scout:latest  # Or build locally: build: .
+    # build: .
+    container_name: media-scout
+    restart: unless-stopped
+    networks:
+      - media-net
+    volumes:
+      - ./media-scout-data:/data
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - TZ=America/New_York
+      - MEDIASCOUT_DATABASE_PATH=/data/media_scout.db
+      # ── Media Server (Plex) ──
+      - MEDIASCOUT_MEDIA_SERVER=plex
+      - MEDIASCOUT_PLEX_URL=http://your-plex:32400
+      - MEDIASCOUT_PLEX_TOKEN=${PLEX_TOKEN}
+      # ── Overseerr ──
+      - MEDIASCOUT_OVERSEERR_URL=http://your-overseerr:5055
+      - MEDIASCOUT_OVERSEERR_API_KEY=${OVERSEERR_API_KEY}
+      # ── Radarr ──
+      - MEDIASCOUT_RADARR_URL=http://your-radarr:7878
+      - MEDIASCOUT_RADARR_API_KEY=${RADARR_API_KEY}
+      # ── Sonarr ──
+      - MEDIASCOUT_SONARR_URL=http://your-sonarr:8989
+      - MEDIASCOUT_SONARR_API_KEY=${SONARR_API_KEY}
+      # ── TMDb ──
+      - MEDIASCOUT_TMDB_API_KEY=${TMDB_API_KEY}
+      # ── LLM (optional) ──
+      - MEDIASCOUT_LLM_PROVIDER=openai_compatible
+      - MEDIASCOUT_LLM_ENDPOINT=http://your-ollama:11434/v1
+      - MEDIASCOUT_LLM_MODEL=your-model-name
+      - MEDIASCOUT_LLM_ENABLED=false
+    # ── Traefik labels (optional) ──
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.media-scout.rule=Host(`media-scout.example.com`)"
+      - "traefik.http.routers.media-scout.entrypoints=websecure"
+      - "traefik.http.routers.media-scout.tls.certresolver=your-resolver"
+      - "traefik.http.services.media-scout.loadbalancer.server.port=3000"
+
+networks:
+  media-net:
+    external: true
+    # name: Main  # Uncomment and set to your Docker network name
