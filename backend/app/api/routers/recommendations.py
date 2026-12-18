@@ -5,11 +5,14 @@ Recommendations router — generate, list, approve, reject, and provide feedback
 from __future__ import annotations
 
 import json
+import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from app.core.security import get_current_user
 from app.models.schemas import RecommendationFeedback, StatusResponse
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -74,18 +77,74 @@ async def generate_recommendations(
 async def approve_recommendation(rec_id: int, user: dict = Depends(get_current_user)):
     """Approve a recommendation and trigger an Overseerr request."""
     from app.core.database import get_db
+    from app.services.factory import get_overseerr_client
 
     db = await get_db()
     try:
-        await db.execute(
-            "UPDATE recommendations SET status = 'approved', updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-            (rec_id,),
-        )
-        await db.commit()
-        # TODO: Trigger Overseerr request in Stage 2/3
-        return StatusResponse(status="ok", message="Recommendation approved (request pending)")
+        # Get the recommendation
+        cursor = await db.execute("SELECT * FROM recommendations WHERE id = ?", (rec_id,))
+        row = await cursor.fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Recommendation not found")
+
+        # Submit to Overseerr
+        overseerr_client = await get_overseerr_client()
+        if overseerr_client:
+            result = await overseerr_client.submit_request(
+                tmdb_id=row["tmdb_id"],
+                media_type=row["media_type"],
+            )
+
+            # Track in overseerr_requests table
+            if result.get("success"):
+                await db.execute(
+                    "INSERT OR REPLACE INTO overseerr_requests "
+                    "(recommendation_id, overseerr_request_id, media_type, tmdb_id, status) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    (
+                        rec_id,
+                        result.get("request_id"),
+                        row["media_type"],
+                        row["tmdb_id"],
+                        result.get("status", "pending"),
+                    ),
+                )
+
+            # Update recommendation status
+            await db.execute(
+                "UPDATE recommendations SET status = 'requested', updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                (rec_id,),
+            )
+
+            # Log to decision log
+            await db.execute(
+                "INSERT INTO decision_log (event_type, tmdb_id, title, details) VALUES (?, ?, ?, ?)",
+                (
+                    "request",
+                    row["tmdb_id"],
+                    row["title"],
+                    json.dumps({
+                        "recommendation_id": rec_id,
+                        "overseerr_result": result,
+                        "media_type": row["media_type"],
+                    }),
+                ),
+            )
+            await db.commit()
+
+            return StatusResponse(
+                status="ok",
+                message=f"Request submitted to Overseerr: {result.get('status', 'pending')}",
+            )
+        else:
+            return StatusResponse(
+                status="error",
+                message="Overseerr not configured — cannot submit request",
+            )
     finally:
         await db.close()
+        if overseerr_client:
+            await overseerr_client.close()
 
 
 @router.post("/{rec_id}/reject", response_model=StatusResponse, summary="Reject a recommendation")
